@@ -38,9 +38,16 @@ DEFAULT_OUTPUT_DIR = _writable_output_default()
 
 
 def resolve(path_text: str) -> Path:
-    """把界面输入的路径解析成绝对路径：相对路径以项目根目录为基准。"""
+    """把界面输入的路径解析成绝对路径。
+
+    相对路径先看程序目录（云端仓库根），再回退到项目根目录，
+    这样同一套代码在本地和云端都能找到资源。
+    """
     p = Path(str(path_text).strip())
-    return p if p.is_absolute() else (PROJECT_ROOT / p)
+    if p.is_absolute():
+        return p
+    local = APP_DIR / p
+    return local if local.exists() else (PROJECT_ROOT / p)
 
 
 def resolve_output(path_text: str) -> Path:

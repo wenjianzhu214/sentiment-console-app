@@ -121,6 +121,7 @@ from config import (
     resolve,
     resolve_output,
 )
+from bundle import default_dataset_dir, default_model_dir
 from resources import is_local_dataset, is_local_model, load_dataset_any
 
 st.set_page_config(page_title="中文情感分析 · 训练控制台", layout="wide")
@@ -430,8 +431,8 @@ IS_ADMIN = USER.get("role") == "admin"
 snap = ts.snapshot()
 running = ts.is_running()
 
-st.session_state.setdefault("cfg_model_dir", DEFAULT_MODEL_DIR)
-st.session_state.setdefault("cfg_data_dir", DEFAULT_DATA_DIR)
+st.session_state.setdefault("cfg_model_dir", default_model_dir())
+st.session_state.setdefault("cfg_data_dir", default_dataset_dir())
 st.session_state.setdefault("cfg_output_dir", DEFAULT_OUTPUT_DIR)
 
 with st.sidebar:
