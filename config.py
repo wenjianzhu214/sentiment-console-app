@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import inspect
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,10 +16,25 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = APP_DIR.parent
 
+
+def _writable_output_default() -> str:
+    """输出目录：优先用程序目录下的 output_dir，云端只读时退回临时目录。"""
+    for candidate in (APP_DIR / "output_dir", Path(tempfile.gettempdir()) / "sentiment_output"):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".probe"
+            probe.write_text("1", encoding="utf-8")
+            probe.unlink()
+            return candidate.name if candidate.parent == APP_DIR else str(candidate)
+        except OSError:
+            continue
+    return str(Path(tempfile.gettempdir()) / "sentiment_output")
+
+
 # 界面上展示与填写的路径
 DEFAULT_MODEL_DIR = "rbt3"
 DEFAULT_DATA_DIR = "ChnSentiCorp"
-DEFAULT_OUTPUT_DIR = "output_dir"
+DEFAULT_OUTPUT_DIR = _writable_output_default()
 
 
 def resolve(path_text: str) -> Path:
@@ -92,14 +109,17 @@ class TrainConfig:
         errors: list[str] = []
 
         model = self.model_path
-        if model.is_dir():
-            if not (model / "config.json").exists():
-                errors.append("模型目录缺少 config.json，请确认是 HuggingFace 模型目录")
-            elif not ((model / "pytorch_model.bin").exists() or (model / "model.safetensors").exists()):
-                errors.append("模型目录缺少权重文件（pytorch_model.bin 或 model.safetensors）")
+        if not model.is_dir():
+            errors.append(f"未找到模型目录（默认 rbt3），请上传模型或放到项目根目录")
+        elif not (model / "config.json").exists():
+            errors.append("模型目录缺少 config.json，请确认是 HuggingFace 模型目录")
+        elif not ((model / "pytorch_model.bin").exists() or (model / "model.safetensors").exists()):
+            errors.append("模型目录缺少权重文件（pytorch_model.bin 或 model.safetensors）")
 
         data = self.data_path
-        if data.is_dir() and not (
+        if not data.is_dir():
+            errors.append("未找到数据集目录（默认 ChnSentiCorp），请上传数据集或放到项目根目录")
+        elif not (
             (data / "dataset_dict.json").exists() or any(data.glob("*.arrow")) or any(data.glob("*/*.arrow"))
         ):
             errors.append("数据集目录不是 save_to_disk 格式（缺少 dataset_dict.json / arrow 文件）")

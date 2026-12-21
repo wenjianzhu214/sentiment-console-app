@@ -121,7 +121,7 @@ from config import (
     resolve,
     resolve_output,
 )
-from resources import HUB_DATASET_ID, HUB_MODEL_ID, is_local_dataset, is_local_model, load_dataset_any
+from resources import is_local_dataset, is_local_model, load_dataset_any
 
 st.set_page_config(page_title="中文情感分析 · 训练控制台", layout="wide")
 
@@ -285,6 +285,28 @@ LOGIN_CSS = """
 """
 
 
+def unpack_zip(uploaded, prefix: str) -> tuple[str, str]:
+    """把上传的压缩包解压到临时目录，返回 (目录, 错误信息)。"""
+    import io
+    import tempfile
+    import zipfile
+
+    try:
+        target = Path(tempfile.mkdtemp(prefix=f"sentiment_{prefix}_"))
+        with zipfile.ZipFile(io.BytesIO(uploaded.getvalue())) as zf:
+            for name in zf.namelist():
+                if name.startswith(("/", "\\")) or ".." in Path(name).parts:
+                    return "", "压缩包内包含非法路径，已拒绝解压"
+            zf.extractall(target)
+        # 常见压缩包会多套一层同名目录，这里自动下钻一层
+        entries = [p for p in target.iterdir() if not p.name.startswith("__MACOSX")]
+        if len(entries) == 1 and entries[0].is_dir() and not (target / "config.json").exists():
+            return str(entries[0]), ""
+        return str(target), ""
+    except Exception as e:  # noqa: BLE001
+        return "", f"解压失败：{type(e).__name__}: {e}"
+
+
 def sanitize(text: str) -> str:
     """隐藏本机绝对路径，避免页面泄露个人信息。"""
     s = str(text)
@@ -408,6 +430,10 @@ IS_ADMIN = USER.get("role") == "admin"
 snap = ts.snapshot()
 running = ts.is_running()
 
+st.session_state.setdefault("cfg_model_dir", DEFAULT_MODEL_DIR)
+st.session_state.setdefault("cfg_data_dir", DEFAULT_DATA_DIR)
+st.session_state.setdefault("cfg_output_dir", DEFAULT_OUTPUT_DIR)
+
 with st.sidebar:
     st.markdown(f"#### {USER['username']}")
     st.caption("管理员" if IS_ADMIN else "普通账号")
@@ -416,15 +442,46 @@ with st.sidebar:
         st.rerun()
 
     st.divider()
+    st.markdown('<div class="section-title">资源</div>', unsafe_allow_html=True)
+
+    with st.expander("上传模型 / 数据集", expanded=False):
+        st.caption("压缩包解压到临时目录，上传后立即生效；应用重启或休眠后会丢失，需要重新上传。")
+        model_zip = st.file_uploader("模型压缩包（zip，含 config.json 与权重）", type="zip", key="upl_model")
+        if model_zip and st.session_state.get("upl_model_name") != model_zip.name:
+            path, err = unpack_zip(model_zip, "model")
+            if err:
+                st.error(err)
+            elif not (Path(path) / "config.json").exists():
+                st.error("压缩包里没有找到 config.json，请打包 HuggingFace 模型目录本身")
+            else:
+                st.session_state["cfg_model_dir"] = path
+                st.session_state["upl_model_name"] = model_zip.name
+                st.success(f"模型已就绪：{Path(path).name}")
+
+        data_zip = st.file_uploader("数据集压缩包（zip，save_to_disk 目录）", type="zip", key="upl_data")
+        if data_zip and st.session_state.get("upl_data_name") != data_zip.name:
+            path, err = unpack_zip(data_zip, "data")
+            if err:
+                st.error(err)
+            elif not (Path(path) / "dataset_dict.json").exists():
+                st.error("压缩包里没有 dataset_dict.json，请上传 save_to_disk 格式的数据集目录")
+            else:
+                st.session_state["cfg_data_dir"] = path
+                st.session_state["upl_data_name"] = data_zip.name
+                st.success(f"数据集已就绪：{Path(path).name}")
+
+        st.caption("不联网下载：模型与数据集只能来自安装包自带，或在这里上传。")
+
+    st.divider()
     st.markdown('<div class="section-title">训练配置</div>', unsafe_allow_html=True)
 
     with st.form("train_form"):
-        st.markdown('<div class="section-title">资源路径（相对项目根目录）</div>', unsafe_allow_html=True)
-        model_dir = st.text_input("模型目录", value=DEFAULT_MODEL_DIR,
-                                  help="相对项目根目录的路径，例如 rbt3")
-        data_dir = st.text_input("数据集目录", value=DEFAULT_DATA_DIR,
-                                 help="相对项目根目录的路径，例如 ChnSentiCorp")
-        output_dir = st.text_input("输出目录", value=DEFAULT_OUTPUT_DIR,
+        st.markdown('<div class="section-title">资源路径</div>', unsafe_allow_html=True)
+        model_dir = st.text_input("模型目录", key="cfg_model_dir",
+                                  help="安装包自带的模型目录，或上传后自动填入的临时目录")
+        data_dir = st.text_input("数据集目录", key="cfg_data_dir",
+                                 help="安装包自带的数据集目录，或上传后自动填入的临时目录")
+        output_dir = st.text_input("输出目录", key="cfg_output_dir",
                                    help="训练结果保存位置，相对项目根目录")
 
         st.markdown('<div class="section-title">数据规模</div>', unsafe_allow_html=True)
@@ -467,9 +524,9 @@ with st.sidebar:
 
     if not (model_ok and data_ok):
         missing = "、".join(
-            [name for name, ok in ((f"模型（{HUB_MODEL_ID}）", model_ok), (f"数据集（{HUB_DATASET_ID}）", data_ok)) if not ok]
+            [name for name, ok in (("模型", model_ok), ("数据集", data_ok)) if not ok]
         )
-        st.caption(f"本机未找到{missing}，训练时会自动从 HuggingFace 下载。")
+        st.caption(f"本机未找到{missing}，请在上方「上传模型 / 数据集」里上传后再训练。")
 
     if check_clicked:
         probe = TrainConfig(model_dir=model_dir, data_dir=data_dir, output_dir=output_dir,
@@ -481,8 +538,7 @@ with st.sidebar:
             try:
                 ds = load_dataset_any(data_dir)
                 info = {name: len(split) for name, split in ds.items()}
-                source = "本机目录" if data_ok else f"云端 {HUB_DATASET_ID}"
-                st.success(f"数据集可用（{source}）：训练 {info.get('train', 0)} 条 / 测试 {info.get('test', 0)} 条")
+                st.success(f"数据集可用：训练 {info.get('train', 0)} 条 / 测试 {info.get('test', 0)} 条")
             except Exception as e:  # noqa: BLE001
                 st.error(sanitize(f"读取数据集失败：{type(e).__name__}: {e}"))
 
@@ -556,7 +612,7 @@ def status_html(status: str) -> str:
 with tab_monitor:
     model_ok, data_ok = resource_status(model_dir, data_dir)
     if not (model_ok and data_ok):
-        st.info("本机没有找到模型或数据集，训练时会自动从 HuggingFace 下载公开的 hfl/rbt3 与 ChnSentiCorp（首次启动较慢）。")
+        st.info("本机没有找到模型或数据集。程序不联网下载，请在左侧「上传模型 / 数据集」上传后使用。")
         with st.expander("查看资源说明"):
             st.markdown(load_help())
 
