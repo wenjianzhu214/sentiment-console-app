@@ -117,11 +117,9 @@ from config import (
     PROJECT_ROOT,
     TrainConfig,
     cuda_available,
-    display,
     resolve,
     resolve_output,
 )
-from bundle import default_dataset_dir, default_model_dir
 from resources import is_local_dataset, is_local_model, load_dataset_any
 
 st.set_page_config(page_title="中文情感分析 · 训练控制台", layout="wide")
@@ -324,7 +322,7 @@ def load_help() -> str:
 
 
 def resource_status(model_dir: str, data_dir: str) -> tuple[bool, bool]:
-    """返回模型、数据集是否已在本机就绪（未就绪时训练会自动从 Hub 下载）。"""
+    """返回模型、数据集是否已就绪（未就绪时提示上传，不会联网下载）。"""
     return is_local_model(model_dir), is_local_dataset(data_dir)
 
 
@@ -424,22 +422,28 @@ if "user" not in st.session_state:
     st.stop()
 
 USER = st.session_state["user"]
+USERNAME = USER["username"]
 IS_ADMIN = USER.get("role") == "admin"
 
 
 # ==================== 侧边栏：账号与训练配置 ====================
-snap = ts.snapshot()
+snap = ts.snapshot(USERNAME)
 running = ts.is_running()
+running_by = ts.running_user()
+my_running = bool(running and running_by == USERNAME)
 
-st.session_state.setdefault("cfg_model_dir", default_model_dir())
-st.session_state.setdefault("cfg_data_dir", default_dataset_dir())
+st.session_state.setdefault("cfg_model_dir", DEFAULT_MODEL_DIR)
+st.session_state.setdefault("cfg_data_dir", DEFAULT_DATA_DIR)
 st.session_state.setdefault("cfg_output_dir", DEFAULT_OUTPUT_DIR)
 
 with st.sidebar:
     st.markdown(f"#### {USER['username']}")
     st.caption("管理员" if IS_ADMIN else "普通账号")
     if st.button("退出登录", use_container_width=True, type="secondary"):
-        st.session_state.pop("user", None)
+        # 换人登录时清掉上一个账号的上传路径与试用记录，避免串用别人的资源
+        for key in ("user", "cfg_model_dir", "cfg_data_dir", "cfg_output_dir",
+                    "upl_model_name", "upl_data_name", "trial_text", "trial_history", "last_pred"):
+            st.session_state.pop(key, None)
         st.rerun()
 
     st.divider()
@@ -471,7 +475,7 @@ with st.sidebar:
                 st.session_state["upl_data_name"] = data_zip.name
                 st.success(f"数据集已就绪：{Path(path).name}")
 
-        st.caption("不联网下载：模型与数据集只能来自安装包自带，或在这里上传。")
+        st.caption("不联网下载：请在这里上传自己的模型与数据集，上传后仅当前账号可见。")
 
     st.divider()
     st.markdown('<div class="section-title">训练配置</div>', unsafe_allow_html=True)
@@ -520,8 +524,11 @@ with st.sidebar:
 
     b1, b2 = st.columns(2)
     check_clicked = b1.button("检查资源", use_container_width=True, disabled=running)
-    if running and b2.button("停止训练", use_container_width=True, type="secondary"):
-        ts.request_stop()
+    if my_running and b2.button("停止训练", use_container_width=True, type="secondary"):
+        ts.request_stop(USERNAME)
+
+    if running and not my_running:
+        st.caption(f"账号「{running_by}」正在训练，同一时间只能运行一个任务，请等它结束。")
 
     if not (model_ok and data_ok):
         missing = "、".join(
@@ -548,6 +555,7 @@ with st.sidebar:
             model_dir=model_dir.strip(),
             data_dir=data_dir.strip(),
             output_dir=output_dir.strip(),
+            owner=USERNAME,
             train_size=int(train_size),
             test_size=int(test_size),
             num_train_epochs=float(epochs),
@@ -568,13 +576,13 @@ with st.sidebar:
             for msg in errors:
                 st.error(msg)
         else:
-            if ts.start_training(cfg):
-                st.success("训练已启动")
+            if ts.start_training(cfg, USERNAME):
+                st.success("训练已启动，结果只保存在本账号的模型目录")
             else:
-                st.warning("已有训练任务在运行中")
+                st.warning(f"账号「{running_by}」的训练任务正在运行，请等它结束再开始")
 
 # ==================== 主区域 ====================
-snap = ts.snapshot()
+snap = ts.snapshot(USERNAME)
 st.markdown(
     f"""
 <div class="app-head">
@@ -705,17 +713,22 @@ with tab_monitor:
 
 # ---------- 模型试用 ----------
 with tab_trial:
+    own_model_dir = resolve_output(DEFAULT_OUTPUT_DIR) / USERNAME / "best_model"
     if not snap["model_ready"]:
-        st.info("模型尚未就绪：请先完成一次训练，或加载已训练好的模型")
-        default_ckpt = str(resolve_output(DEFAULT_OUTPUT_DIR) / "best_model")
-        ckpt = st.text_input("已训练模型目录", value=display(default_ckpt))
+        st.info("本账号还没有可用的模型：请先完成一次训练，或加载本账号之前训练好的模型")
+        ckpt = st.text_input("本账号已训练模型目录", value=str(own_model_dir))
         if st.button("加载该模型用于推理"):
-            try:
-                ts.load_trained_model(str(resolve(ckpt)), use_cuda=False)
-                st.success("模型加载成功")
-                st.rerun()
-            except Exception as e:  # noqa: BLE001
-                st.error(sanitize(f"加载失败：{type(e).__name__}: {e}"))
+            target = resolve(ckpt).resolve()
+            own_root = own_model_dir.parent.resolve()
+            if own_root != target and own_root not in target.parents:
+                st.error("只能加载自己训练的模型：路径需在本账号的模型目录下")
+            else:
+                try:
+                    ts.load_trained_model(str(target), USERNAME, use_cuda=False)
+                    st.success("模型加载成功")
+                    st.rerun()
+                except Exception as e:  # noqa: BLE001
+                    st.error(sanitize(f"加载失败：{type(e).__name__}: {e}"))
     else:
         st.success("模型已就绪，输入一句话即可预测情感倾向")
 
@@ -741,7 +754,7 @@ with tab_trial:
                 st.warning("请输入一段文本")
             else:
                 try:
-                    result = ts.predict(sentence.strip())
+                    result = ts.predict(sentence.strip(), USERNAME)
                     st.session_state.setdefault("trial_history", []).append(
                         {"文本": sentence.strip(), "预测": result["label"],
                          "正面概率": round(result["probs"][1], 4), "负面概率": round(result["probs"][0], 4)}
@@ -777,8 +790,9 @@ with tab_help:
 if tab_admin is not None:
     with tab_admin:
         st.markdown('<div class="section-title">现有账号</div>', unsafe_allow_html=True)
-        users = auth.list_users()
+        users = auth.list_users(show_password=True)
         st.dataframe(pd.DataFrame(users), use_container_width=True, hide_index=True)
+        st.caption("仅管理员可见本页：密码为明文显示，方便你把账号分给同学；普通账号看不到这个标签页。")
 
         if not auth.can_manage():
             st.caption("账号由管理员统一分配，本机不开放在线新增或修改；如需调整请联系管理员重新获取安装包。")
@@ -825,7 +839,7 @@ if tab_admin is not None:
                     "请把新增的账号补进 Settings → Secrets。Secrets 里配置的账号永久有效。"
                 )
             else:
-                st.caption("账号由管理员统一录入，页面不提供注册入口；密码只保存加盐哈希，不保存明文。")
+                st.caption("账号由管理员统一录入，页面不提供注册入口；密码在本机保存一份明文供管理员查看，打包分发时会自动剔除。")
 
 # ==================== 运行中自动刷新 ====================
 if ts.is_running():

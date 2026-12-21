@@ -85,26 +85,46 @@ class JobState:
             }
 
 
-# 模块级单例：Streamlit 重跑脚本时模块只导入一次，状态得以保留
-_JOB = JobState()
+# 每个账号一份训练状态：模型与训练结果按账号隔离，别人看不到也用不了。
+# Streamlit 重跑脚本时模块只导入一次，状态得以保留。
+_JOBS: dict[str, JobState] = {}
+_JOBS_LOCK = threading.Lock()
 _THREAD: threading.Thread | None = None
+_RUNNING_USER = ""
 
 
-def get_job() -> JobState:
-    return _JOB
+def _job_key(username: str) -> str:
+    return (username or "").strip() or "default"
 
 
-def snapshot() -> dict:
-    return _JOB.snapshot()
+def get_job(username: str = "") -> JobState:
+    """取某个账号的训练状态，没有则新建。"""
+    key = _job_key(username)
+    with _JOBS_LOCK:
+        job = _JOBS.get(key)
+        if job is None:
+            job = JobState()
+            _JOBS[key] = job
+        return job
+
+
+def snapshot(username: str = "") -> dict:
+    return get_job(username).snapshot()
 
 
 def is_running() -> bool:
     return _THREAD is not None and _THREAD.is_alive()
 
 
-def request_stop() -> None:
-    _JOB.set(stop_requested=True)
-    _JOB.log("已请求停止，将在当前 step 结束后停止……")
+def running_user() -> str:
+    """当前正在训练的账号；没有训练时返回空字符串。"""
+    return _RUNNING_USER if is_running() else ""
+
+
+def request_stop(username: str = "") -> None:
+    job = get_job(username)
+    job.set(stop_requested=True)
+    job.log("已请求停止，将在当前 step 结束后停止……")
 
 
 def _make_progress_callback(job: JobState):
@@ -147,36 +167,41 @@ def _compute_metrics(eval_pred):  # noqa: ANN001
     return {"accuracy": float((preds == labels).mean())}
 
 
-def start_training(cfg: TrainConfig) -> bool:
-    """启动后台训练线程，返回是否成功启动。"""
-    global _THREAD
+def start_training(cfg: TrainConfig, username: str = "") -> bool:
+    """启动后台训练线程，返回是否成功启动。
+
+    同一时间只允许一个训练任务（云端 1 GB 内存跑不了两个），
+    但每个账号的训练状态与模型各自独立。
+    """
+    global _THREAD, _RUNNING_USER
     if is_running():
         return False
 
-    with _JOB._lock:
-        _JOB.status = "preparing"
-        _JOB.stage = "准备训练环境"
-        _JOB.progress = 0.0
-        _JOB.logs.clear()
-        _JOB.history.clear()
-        _JOB.metrics = {}
-        _JOB.error = ""
-        _JOB.traceback_text = ""
-        _JOB.model_ready = False
-        _JOB.stop_requested = False
-        _JOB.started_at = time.time()
-        _JOB.finished_at = 0.0
-        _JOB.model = None
-        _JOB.tokenizer = None
-        _JOB.max_length = cfg.max_length
+    job = get_job(username)
+    with job._lock:
+        job.status = "preparing"
+        job.stage = "准备训练环境"
+        job.progress = 0.0
+        job.logs.clear()
+        job.history.clear()
+        job.metrics = {}
+        job.error = ""
+        job.traceback_text = ""
+        job.model_ready = False
+        job.stop_requested = False
+        job.started_at = time.time()
+        job.finished_at = 0.0
+        job.model = None
+        job.tokenizer = None
+        job.max_length = cfg.max_length
 
-    _THREAD = threading.Thread(target=_run, args=(cfg,), daemon=True)
+    _RUNNING_USER = _job_key(username)
+    _THREAD = threading.Thread(target=_run, args=(cfg, job), daemon=True)
     _THREAD.start()
     return True
 
 
-def _run(cfg: TrainConfig) -> None:
-    job = _JOB
+def _run(cfg: TrainConfig, job: JobState) -> None:
     try:
         import torch
         from datasets import load_from_disk
@@ -311,7 +336,7 @@ def allow_legacy_weights() -> None:
     torch.load = compat_load
 
 
-def load_trained_model(model_dir: str, use_cuda: bool = False) -> None:
+def load_trained_model(model_dir: str, username: str = "", use_cuda: bool = False) -> None:
     """加载已训练好的模型用于推理（无需重新训练）。"""
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
@@ -322,15 +347,16 @@ def load_trained_model(model_dir: str, use_cuda: bool = False) -> None:
     device = torch.device("cuda" if (use_cuda and torch.cuda.is_available()) else "cpu")
     model.to(device)
     model.eval()
-    _JOB.set(model=model, tokenizer=tokenizer, device=device, model_ready=True)
-    _JOB.log(f"已加载模型：{model_dir}（设备：{device}）")
+    job = get_job(username)
+    job.set(model=model, tokenizer=tokenizer, device=device, model_ready=True)
+    job.log(f"已加载模型：{model_dir}（设备：{device}）")
 
 
-def predict(text: str, max_length: int | None = None) -> dict:
-    """对一句话做情感预测，返回标签与两类概率。"""
+def predict(text: str, username: str = "", max_length: int | None = None) -> dict:
+    """对一句话做情感预测，返回标签与两类概率（只使用当前账号自己的模型）。"""
     import torch
 
-    job = _JOB
+    job = get_job(username)
     if not job.model_ready or job.model is None:
         raise RuntimeError("模型尚未就绪，请先完成一次训练，或在“模型试用”中加载已训练的模型")
 

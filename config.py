@@ -80,6 +80,7 @@ class TrainConfig:
     model_dir: str = DEFAULT_MODEL_DIR
     data_dir: str = DEFAULT_DATA_DIR
     output_dir: str = DEFAULT_OUTPUT_DIR
+    owner: str = ""  # 训练结果归谁：每个账号一个子目录，互不可见
 
     train_size: int = 400
     test_size: int = 200
@@ -108,7 +109,8 @@ class TrainConfig:
 
     @property
     def output_path(self) -> Path:
-        return resolve_output(self.output_dir)
+        base = resolve_output(self.output_dir)
+        return base / self.owner.strip() if self.owner.strip() else base
 
     # ---------- 校验 ----------
     def validate(self) -> list[str]:

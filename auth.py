@@ -63,7 +63,7 @@ def can_manage() -> bool:
 
 def _canonical(data: dict) -> bytes:
     users = [
-        {k: u.get(k, "") for k in ("username", "salt", "hash", "role", "created")}
+        {k: u.get(k, "") for k in ("username", "salt", "hash", "password", "role", "created")}
         for u in data.get("users", [])
     ]
     users.sort(key=lambda u: u["username"])
@@ -171,16 +171,25 @@ def secret_users() -> dict[str, dict]:
     return result
 
 
-def list_users() -> list[dict]:
-    """返回账号列表（不含密码哈希）。"""
-    users = [
-        {"username": u["username"], "role": u.get("role", "user"), "created": u.get("created", "")}
-        for u in _load()["users"]
-    ]
+def list_users(show_password: bool = False) -> list[dict]:
+    """返回账号列表。
+
+    show_password=True 时额外返回明文密码，仅用于管理员查看/分发账号；
+    普通账号的页面不会调用这个参数。
+    """
+    users: list[dict] = []
+    for u in _load()["users"]:
+        item = {"username": u["username"], "role": u.get("role", "user"), "created": u.get("created", "")}
+        if show_password:
+            item["password"] = u.get("password") or "未记录（请重置一次密码）"
+        users.append(item)
     known = {u["username"] for u in users}
     for name, info in secret_users().items():
         if name not in known:
-            users.append({"username": name, "role": info["role"], "created": "部署配置"})
+            item = {"username": name, "role": info["role"], "created": "部署配置"}
+            if show_password:
+                item["password"] = info["password"]
+            users.append(item)
     return users
 
 
@@ -228,6 +237,7 @@ def add_user(username: str, password: str, role: str = "user") -> str:
             "username": username,
             "salt": salt,
             "hash": _hash_password(password, salt),
+            "password": password,  # 明文只留在管理员本机，打包时会剔除
             "role": role,
             "created": time.strftime("%Y-%m-%d %H:%M"),
         }
@@ -262,6 +272,7 @@ def change_password(username: str, password: str) -> str:
     salt = secrets.token_hex(16)
     target["salt"] = salt
     target["hash"] = _hash_password(password, salt)
+    target["password"] = password  # 管理员可在页面上看到重置后的密码，便于告知本人
     return _save(data)
 
 
@@ -278,6 +289,7 @@ def ensure_admin(username: str = "admin", password: str = "123456") -> None:
             "username": username,
             "salt": salt,
             "hash": _hash_password(password, salt),
+            "password": password,
             "role": "admin",
             "created": time.strftime("%Y-%m-%d %H:%M"),
         }
