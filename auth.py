@@ -13,6 +13,7 @@ import json
 import os
 import secrets
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
@@ -127,8 +128,10 @@ def secret_users() -> dict[str, dict]:
         return {}
 
     result: dict[str, dict] = {}
-    for name, value in dict(raw).items():
-        if isinstance(value, dict):
+    items = raw.items() if isinstance(raw, Mapping) else []
+    for name, value in items:
+        # Streamlit 把内联表解析成自定义映射类型，因此用 Mapping 判断而不是 dict
+        if isinstance(value, Mapping):
             password = str(value.get("password", ""))
             role = str(value.get("role", "user"))
         else:
