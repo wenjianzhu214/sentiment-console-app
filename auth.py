@@ -151,6 +151,11 @@ def list_users() -> list[dict]:
     return users
 
 
+def _same(left: str, right: str) -> bool:
+    """恒定时间比较；先转字节，避免中文密码触发 compare_digest 的 ASCII 限制。"""
+    return secrets.compare_digest(str(left).encode("utf-8"), str(right).encode("utf-8"))
+
+
 def verify(username: str, password: str) -> dict | None:
     """校验账号密码，成功时返回账号信息，失败返回 None。"""
     username = (username or "").strip()
@@ -159,11 +164,11 @@ def verify(username: str, password: str) -> dict | None:
     for user in _load()["users"]:
         if user["username"] == username:
             expected = _hash_password(password, user["salt"])
-            if secrets.compare_digest(expected, user["hash"]):
+            if _same(expected, user["hash"]):
                 return {"username": username, "role": user.get("role", "user")}
             return None
     cloud = secret_users().get(username)
-    if cloud and secrets.compare_digest(cloud["password"], password):
+    if cloud and _same(cloud["password"], password):
         return {"username": username, "role": cloud["role"]}
     return None
 
