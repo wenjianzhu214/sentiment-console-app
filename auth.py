@@ -12,12 +12,29 @@ import hashlib
 import json
 import os
 import secrets
+import tempfile
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
-ACCOUNTS_FILE = APP_DIR / "data" / "accounts.json"
+
+
+def _writable_data_dir() -> Path:
+    """账号文件目录：优先放程序目录，云端仓库只读时退回临时目录。"""
+    for candidate in (APP_DIR / "data", Path(tempfile.gettempdir()) / "sentiment_console"):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".probe"
+            probe.write_text("1", encoding="utf-8")
+            probe.unlink()
+            return candidate
+        except OSError:
+            continue
+    return Path(tempfile.gettempdir())
+
+
+ACCOUNTS_FILE = _writable_data_dir() / "accounts.json"
 KEYS_DIR = APP_DIR / "keys"
 PUBLIC_KEY_FILE = KEYS_DIR / "public_key.json"
 PRIVATE_KEY_FILE = KEYS_DIR / "private_key.json"
@@ -32,6 +49,16 @@ _ROLES = ("admin", "user")
 def is_manager() -> bool:
     """本机是否为管理机（存在私钥即可录入账号）。"""
     return PRIVATE_KEY_FILE.exists()
+
+
+def is_cloud() -> bool:
+    """是否运行在云端（账号配置在 Streamlit Secrets 里，没有账号文件与私钥）。"""
+    return bool(secret_users())
+
+
+def can_manage() -> bool:
+    """是否允许在网页里增删账号：管理机，或云端配置了 Secrets 的管理员。"""
+    return is_manager() or is_cloud()
 
 
 def _canonical(data: dict) -> bytes:
@@ -57,7 +84,7 @@ def sign_accounts(data: dict) -> str | None:
 
 def verify_integrity() -> str | None:
     """校验账号文件是否由管理员签发；返回 None 表示通过，否则返回错误说明。"""
-    if is_manager():
+    if is_manager() or is_cloud():
         return None
     if not ACCOUNTS_FILE.exists():
         return "未找到账号文件"
@@ -97,10 +124,13 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> str:
-    """写入账号文件；非管理机不允许写入（防止学生自行加账号）。"""
-    if not is_manager():
+    """写入账号文件；仅管理机（私钥）或云端管理员可写入。
+
+    云端写入的是临时目录里的账号文件，容器重建后会丢失，需要回填到 Secrets。
+    """
+    if not can_manage():
         return "本机无权修改账号，请联系管理员"
-    signature = sign_accounts(data)
+    signature = sign_accounts(data)  # 只有管理机有私钥，云端返回 None 不签名
     if signature:
         data["signature"] = signature
     ACCOUNTS_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -185,7 +215,7 @@ def add_user(username: str, password: str, role: str = "user") -> str:
         return "密码至少 6 位"
     if role not in _ROLES:
         return "角色只能是 admin 或 user"
-    if not is_manager():
+    if not can_manage():
         return "本机无权修改账号，请联系管理员"
 
     data = _load()
@@ -207,7 +237,7 @@ def add_user(username: str, password: str, role: str = "user") -> str:
 
 def delete_user(username: str) -> str:
     """删除账号；管理员账号不允许删除，避免无人可管理。"""
-    if not is_manager():
+    if not can_manage():
         return "本机无权修改账号，请联系管理员"
     data = _load()
     target = next((u for u in data["users"] if u["username"] == username), None)
@@ -223,7 +253,7 @@ def change_password(username: str, password: str) -> str:
     """重置指定账号的密码。"""
     if len(password or "") < 6:
         return "密码至少 6 位"
-    if not is_manager():
+    if not can_manage():
         return "本机无权修改账号，请联系管理员"
     data = _load()
     target = next((u for u in data["users"] if u["username"] == username), None)

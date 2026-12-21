@@ -694,7 +694,7 @@ if tab_admin is not None:
         users = auth.list_users()
         st.dataframe(pd.DataFrame(users), use_container_width=True, hide_index=True)
 
-        if not auth.is_manager():
+        if not auth.can_manage():
             st.caption("账号由管理员统一分配，本机不开放在线新增或修改；如需调整请联系管理员重新获取安装包。")
         else:
             c_left, c_right = st.columns([1, 1])
@@ -733,7 +733,13 @@ if tab_admin is not None:
                         st.success(f"账号 {target} 已删除")
                         st.rerun()
 
-            st.caption("账号由管理员统一录入，页面不提供注册入口；密码只保存加盐哈希，不保存明文。")
+            if auth.is_cloud():
+                st.caption(
+                    "云端新增的账号为临时账号，立即生效，但应用重启或休眠后会丢失；"
+                    "请把新增的账号补进 Settings → Secrets。Secrets 里配置的账号永久有效。"
+                )
+            else:
+                st.caption("账号由管理员统一录入，页面不提供注册入口；密码只保存加盐哈希，不保存明文。")
 
 # ==================== 运行中自动刷新 ====================
 if ts.is_running():
