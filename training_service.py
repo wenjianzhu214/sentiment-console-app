@@ -228,6 +228,7 @@ def _run(cfg: TrainConfig) -> None:
         device = torch.device("cuda" if (cfg.use_cuda and torch.cuda.is_available()) else "cpu")
         if cfg.use_cuda and device.type == "cpu":
             job.log("未检测到可用 GPU，已自动退回 CPU 运行")
+        allow_legacy_weights()
         model = AutoModelForSequenceClassification.from_pretrained(
             model_source(cfg.model_dir), num_labels=2
         ).to(device)
@@ -289,11 +290,32 @@ def _run(cfg: TrainConfig) -> None:
         job.log(f"训练失败：{type(e).__name__}: {e}")
 
 
+def allow_legacy_weights() -> None:
+    """兼容旧版权重：rbt3 的 pytorch_model.bin 不是 zip 格式，新版 torch 默认拒绝加载。
+
+    torch 2.6 起 torch.load 默认 weights_only=True，遇到旧格式会抛 UnpicklingError。
+    这里的模型文件来自本人可控的安装包或用户上传，因此放开该限制。
+    """
+    import torch
+
+    if getattr(torch.load, "_legacy_compat", False):
+        return
+    original = torch.load
+
+    def compat_load(*args, **kwargs):
+        kwargs.setdefault("weights_only", False)
+        return original(*args, **kwargs)
+
+    compat_load._legacy_compat = True
+    torch.load = compat_load
+
+
 def load_trained_model(model_dir: str, use_cuda: bool = False) -> None:
     """加载已训练好的模型用于推理（无需重新训练）。"""
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
+    allow_legacy_weights()
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     model = AutoModelForSequenceClassification.from_pretrained(model_dir)
     device = torch.device("cuda" if (use_cuda and torch.cuda.is_available()) else "cpu")
