@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import base64
 import os
 import sys
 import time
@@ -127,6 +128,7 @@ st.set_page_config(page_title="中文情感分析 · 训练控制台", layout="w
 HELP_FILE = APP_DIR / "docs" / "使用说明.md"
 MEDIA_BG = "app/static/assets/login-bg.mp4"
 MEDIA_COVER = "app/static/assets/login-cover.jpg"
+COVER_FILE = APP_DIR / "static" / "assets" / "login-cover.jpg"
 
 
 # ==================== 通用样式 ====================
@@ -269,6 +271,16 @@ LOGIN_CSS = """
         div[data-testid="stForm"] input { height:44px !important; }
         div[data-testid="stFormSubmitButton"] > button { height:44px; }
     }
+
+    /* 云端无静态资源服务时，用内嵌封面做背景并缓慢推镜，避免画面发死 */
+    .login-bg--still {
+        background-size:cover; background-position:center;
+        animation:kenburns 26s ease-in-out infinite alternate;
+    }
+    @keyframes kenburns {
+        from { transform:scale(1); }
+        to { transform:scale(1.08); }
+    }
 </style>
 """
 
@@ -302,18 +314,33 @@ def admin_bootstrap_password() -> str:
 
 
 # ==================== 登录页 ====================
+@st.cache_data(show_spinner=False)
+def _cover_data_uri() -> str:
+    """把封面图转成 data URI，云端取不到静态文件时仍能作为背景显示。"""
+    try:
+        raw = COVER_FILE.read_bytes()
+    except OSError:
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+
+
+def login_background() -> str:
+    """本地用视频背景；云端没有静态服务时退回内嵌封面，保证画面不变白。"""
+    if auth.is_cloud():
+        cover = _cover_data_uri()
+        if cover:
+            return f'<div class="login-bg login-bg--still" style="background-image:url({cover});"></div>'
+    return (
+        '<div class="login-bg">'
+        f'<video autoplay muted loop playsinline poster="{MEDIA_COVER}">'
+        f'<source src="{MEDIA_BG}" type="video/mp4">'
+        "</video></div>"
+    )
+
+
 def render_login() -> None:
     st.markdown(LOGIN_CSS, unsafe_allow_html=True)
-    st.markdown(
-        f"""
-<div class="login-bg">
-  <video autoplay muted loop playsinline poster="{MEDIA_COVER}">
-    <source src="{MEDIA_BG}" type="video/mp4">
-  </video>
-</div>
-""",
-        unsafe_allow_html=True,
-    )
+    st.markdown(login_background(), unsafe_allow_html=True)
 
     with st.form("login_form", clear_on_submit=False):
         st.markdown('<div class="login-title">欢迎登录</div>', unsafe_allow_html=True)
@@ -326,7 +353,9 @@ def render_login() -> None:
         submitted = st.form_submit_button("登 录", use_container_width=True)
 
     st.markdown(
-        '<div class="login-foot">账号由管理员统一分配 · 训练与推理均在本机执行</div>',
+        '<div class="login-foot">账号由管理员统一分配 · '
+        + ("训练与推理在云端执行" if auth.is_cloud() else "训练与推理均在本机执行")
+        + "</div>",
         unsafe_allow_html=True,
     )
 
