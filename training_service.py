@@ -303,7 +303,8 @@ def allow_legacy_weights() -> None:
     original = torch.load
 
     def compat_load(*args, **kwargs):
-        kwargs.setdefault("weights_only", False)
+        # transformers 会显式传 weights_only=True，这里必须强制覆盖而不是 setdefault
+        kwargs["weights_only"] = False
         return original(*args, **kwargs)
 
     compat_load._legacy_compat = True
