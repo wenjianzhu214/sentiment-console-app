@@ -9,7 +9,7 @@ from __future__ import annotations
 from config import display, resolve
 
 HUB_MODEL_ID = "hfl/rbt3"
-HUB_DATASET_ID = "hfl/ChnSentiCorp"
+HUB_DATASET_ID = "seamew/ChnSentiCorp"
 
 
 def is_local_model(model_dir: str) -> bool:
@@ -43,4 +43,9 @@ def load_dataset_any(data_dir: str):
 
     if is_local_dataset(data_dir):
         return load_from_disk(str(resolve(data_dir)))
-    return load_dataset(HUB_DATASET_ID)
+
+    ds = load_dataset(HUB_DATASET_ID)
+    # Hub 上的划分名是 validation，本地是 test，这里统一成 test 供后续代码使用
+    if "test" not in ds and "validation" in ds:
+        ds["test"] = ds["validation"]
+    return ds
